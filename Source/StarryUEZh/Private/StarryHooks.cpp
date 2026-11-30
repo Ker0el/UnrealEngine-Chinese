@@ -737,6 +737,50 @@ namespace
 		UE_LOG(LogStarryUEZh, Log, TEXT("缺口清单：%d 条 -> %s"), Sorted.Num(), *Path);
 	}
 
+	// Callees hold the engine temporaries; the __try frame itself must stay free
+	// of objects with destructors or MSVC raises C2712.
+	void ReadExpressionCaption(UMaterialExpression* Expression, TArray<FString>& OutCaptions)
+	{
+		Expression->GetCaption(OutCaptions);
+	}
+
+	void ReadExpressionDescription(UMaterialExpression* Expression, FString& OutDescription)
+	{
+		OutDescription = Expression->GetDescription();
+	}
+
+	void ReadExpressionKeywords(UMaterialExpression* Expression, FString& OutKeywords)
+	{
+		OutKeywords = Expression->GetKeywords().ToString();
+	}
+
+	// UE 5.5's UMaterialExpressionObjectPositionWS::GetCaption dereferences
+	// Material->MaterialDomain, and Material is null on a CDO. UMaterialExpression
+	// ::GetDescription() calls the virtual GetCaption() again, so read every
+	// CDO's display text under one SEH guard: a broken engine expression must
+	// not take down the whole harvest (issue #1).
+	bool TryGetMaterialExpressionText(UMaterialExpression* Expression, TArray<FString>& OutCaptions, FString& OutDescription, FString& OutKeywords)
+	{
+#if PLATFORM_WINDOWS
+		__try
+		{
+			ReadExpressionCaption(Expression, OutCaptions);
+			ReadExpressionDescription(Expression, OutDescription);
+			ReadExpressionKeywords(Expression, OutKeywords);
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+#else
+		ReadExpressionCaption(Expression, OutCaptions);
+		ReadExpressionDescription(Expression, OutDescription);
+		ReadExpressionKeywords(Expression, OutKeywords);
+		return true;
+#endif
+	}
+
 	void HarvestStaticImpl()
 	{
 		TMap<FString, FString> Harvested;
@@ -760,13 +804,21 @@ namespace
 			if (UMaterialExpression* CDO = Cast<UMaterialExpression>(Class->GetDefaultObject()))
 			{
 				TArray<FString> Captions;
-				CDO->GetCaption(Captions);
-				for (const FString& Caption : Captions)
+				FString Description;
+				FString Keywords;
+				if (TryGetMaterialExpressionText(CDO, Captions, Description, Keywords))
 				{
-					Add(Caption, TEXT("MaterialExpression"));
+					for (const FString& Caption : Captions)
+					{
+						Add(Caption, TEXT("MaterialExpression"));
+					}
+					Add(Description, TEXT("MaterialExpression"));
+					Add(Keywords, TEXT("MaterialKeywords"));
 				}
-				Add(CDO->GetDescription(), TEXT("MaterialExpression"));
-				Add(CDO->GetKeywords().ToString(), TEXT("MaterialKeywords"));
+				else
+				{
+					UE_LOG(LogStarryUEZh, Warning, TEXT("扫描词条：跳过读取崩溃的表达式 %s"), *Class->GetName());
+				}
 				++MaterialCount;
 			}
 		}
