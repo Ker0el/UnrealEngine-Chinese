@@ -33,6 +33,7 @@ public:
 private:
 	FReply OnToggle();
 	FReply OnHarvest();
+	void OnHarvestFinished();
 	FReply OnCollectGaps();
 	FReply OnExportUntranslated();
 	FReply OnOpenDictionary();
@@ -47,6 +48,8 @@ private:
 
 	FText GetModeText() const;
 	FText GetStatsText() const;
+	FText GetHarvestButtonText() const;
+	FText GetHarvestStatusText() const;
 	FText GetScanStatsText() const;
 	FText GetAIStatusText() const;
 

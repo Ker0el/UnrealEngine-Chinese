@@ -781,59 +781,404 @@ namespace
 #endif
 	}
 
-	void HarvestStaticImpl()
+	// ---------------------------------------------------------------------
+	// Incremental dictionary harvest.
+	//
+	// The harvest used to run as a single blocking call on the game thread:
+	// ~20 s of frozen editor even on an empty project, far longer on large
+	// projects or slow machines. It is now a small state machine driven by
+	// FTSTicker: every tick does at most a few milliseconds of work and gives
+	// control back to Slate, reports its stage/progress, and can be cancelled.
+	// HarvestStatic() drives the same state machine to completion for
+	// command-line automation.
+	// ---------------------------------------------------------------------
+
+	const double HarvestSliceSeconds = 0.006;
+	const int32 HarvestMaxFilesPerRoot = 3000;
+	const int32 HarvestDescriptionChunkBytes = 64 * 1024;
+
+	enum class EHarvestStage : int32
 	{
+		None = 0,
+		MaterialExpressions,
+		MaterialFunctions,
+		AnimBlueprints,
+		Skeletons,
+		Functions,
+		Enums,
+		Properties,
+		Classes,
+		Descriptions,
+		Finalize,
+		Done
+	};
+
+	struct FHarvestDescRoot
+	{
+		FString Root;
+		FString Category;
+		double Deadline = 0.0;
+		bool bPluginRoot = false;
+		bool bInit = false;
+		bool bDone = false;
+		bool bFileOpen = false;
+		TArray<FString> Files;
+		int32 FileIndex = 0;
+		int32 ScannedFiles = 0;
+		FString FileCategory;
+		TArray<uint8> Data;
+		int32 DataOffset = 0;
+		FString Current;
+	};
+
+	struct FHarvestState
+	{
+		bool bRunning = false;
+		bool bCancelRequested = false;
+		bool bFinished = false;
+		bool bLastCancelled = false;
+		int32 LastUniqueCount = 0;
+
 		TMap<FString, FString> Harvested;
-		auto Add = [&Harvested](const FString& Text, const TCHAR* Category)
-		{
-			if (LooksHarvestable(Text))
-			{
-				Harvested.FindOrAdd(Text) = Category;
-			}
-		};
+
+		EHarvestStage Stage = EHarvestStage::None;
+		int32 StageIndex = 0;
+		int32 StageTotal = 0;
+
+		TArray<TWeakObjectPtr<UClass>> ExprClasses;
+		TArray<FAssetData> AssetList;
+		TArray<TWeakObjectPtr<UFunction>> Functions;
+		TArray<TWeakObjectPtr<UEnum>> Enums;
+		TArray<TWeakObjectPtr<UClass>> Classes;
+		TArray<FHarvestDescRoot> DescRoots;
+		int32 DescRootIndex = 0;
 
 		int32 MaterialCount = 0;
-		for (TObjectIterator<UClass> It; It; ++It)
+		int32 FunctionInputCount = 0;
+		int32 AnimStateCount = 0;
+		int32 BoneCount = 0;
+		int32 FunctionCount = 0;
+		int32 EnumCount = 0;
+		int32 PropertyCount = 0;
+		int32 ClassCount = 0;
+		double DescStartTime = 0.0;
+	};
+
+	FHarvestState GHarvest;
+	FTSTicker::FDelegateHandle GHarvestTicker;
+
+	void HarvestAdd(const FString& Text, const TCHAR* Category)
+	{
+		if (LooksHarvestable(Text))
 		{
-			UClass* Class = *It;
-			if (!Class->IsChildOf(UMaterialExpression::StaticClass())
-				|| Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+			GHarvest.Harvested.FindOrAdd(Text) = Category;
+		}
+	}
+
+	void HarvestConsiderDescription(const FString& Text, const FString& FileCategory)
+	{
+		if (Text.Len() < 15 || Text.Len() > 400 || !LooksHarvestable(Text))
+		{
+			return;
+		}
+		int32 Spaces = 0;
+		int32 Letters = 0;
+		for (const TCHAR C : Text)
+		{
+			Spaces += C == TEXT(' ') ? 1 : 0;
+			Letters += FChar::IsAlpha(C) ? 1 : 0;
+		}
+		if (Spaces < 3 || Letters * 100 < Text.Len() * 80)
+		{
+			return;
+		}
+		if (!FChar::IsUpper(Text[0]) || Text.Contains(TEXT("Default value for")))
+		{
+			return;
+		}
+		GHarvest.Harvested.FindOrAdd(Text) = FileCategory;
+	}
+
+	// Niagara module assets store parameter names as fully qualified strings
+	// ("Module.Noise Strength"). The UI shows the leaf name, so collect every
+	// spaced leaf that looks like a display name.
+	void HarvestConsiderParameter(const FString& Text)
+	{
+		static const TCHAR* Prefixes[] = {
+			TEXT("Local.Module."), TEXT("Output.Module."), TEXT("Module."),
+			TEXT("Particles."), TEXT("Emitter."), TEXT("System."),
+			TEXT("Transient."), TEXT("Engine.")
+		};
+		for (const TCHAR* Prefix : Prefixes)
+		{
+			if (!Text.StartsWith(Prefix, ESearchCase::CaseSensitive))
 			{
 				continue;
 			}
-			if (UMaterialExpression* CDO = Cast<UMaterialExpression>(Class->GetDefaultObject()))
+			const FString Leaf = Text.Mid(FCString::Strlen(Prefix));
+			if (Leaf.Len() < 3 || Leaf.Len() > 80
+				|| !Leaf.Contains(TEXT(" "))
+				|| !FChar::IsUpper(Leaf[0])
+				|| !LooksHarvestable(Leaf))
 			{
-				TArray<FString> Captions;
-				FString Description;
-				FString Keywords;
-				if (TryGetMaterialExpressionText(CDO, Captions, Description, Keywords))
-				{
-					for (const FString& Caption : Captions)
-					{
-						Add(Caption, TEXT("MaterialExpression"));
-					}
-					Add(Description, TEXT("MaterialExpression"));
-					Add(Keywords, TEXT("MaterialKeywords"));
-				}
-				else
-				{
-					UE_LOG(LogStarryUEZh, Warning, TEXT("扫描词条：跳过读取崩溃的表达式 %s"), *Class->GetName());
-				}
-				++MaterialCount;
+				return;
 			}
+			GHarvest.Harvested.FindOrAdd(Leaf) = TEXT("NiagaraParameter");
+			return;
 		}
+	}
 
-		// Material function input / output pins are stored inside the function
-		// assets, not in reflection data. Load every function and collect the
-		// names shown on call nodes.
-		int32 FunctionInputCount = 0;
+	void HarvestClearWork()
+	{
+		GHarvest.Harvested.Reset();
+		GHarvest.ExprClasses.Reset();
+		GHarvest.AssetList.Reset();
+		GHarvest.Functions.Reset();
+		GHarvest.Enums.Reset();
+		GHarvest.Classes.Reset();
+		GHarvest.DescRoots.Reset();
+		GHarvest.DescRootIndex = 0;
+		GHarvest.Stage = EHarvestStage::None;
+		GHarvest.StageIndex = 0;
+		GHarvest.StageTotal = 0;
+		GHarvest.MaterialCount = 0;
+		GHarvest.FunctionInputCount = 0;
+		GHarvest.AnimStateCount = 0;
+		GHarvest.BoneCount = 0;
+		GHarvest.FunctionCount = 0;
+		GHarvest.EnumCount = 0;
+		GHarvest.PropertyCount = 0;
+		GHarvest.ClassCount = 0;
+		GHarvest.DescStartTime = 0.0;
+	}
+
+	void HarvestFinishJob(bool bCancelled)
+	{
+		if (bCancelled)
 		{
+			UE_LOG(LogStarryUEZh, Log, TEXT("扫描词条已取消"));
+			GHarvest.LastUniqueCount = 0;
+		}
+		HarvestClearWork();
+		GHarvest.bRunning = false;
+		GHarvest.bFinished = true;
+		GHarvest.bLastCancelled = bCancelled;
+		GHarvest.bCancelRequested = false;
+	}
+
+	const TCHAR* HarvestStageLabel(EHarvestStage Stage)
+	{
+		switch (Stage)
+		{
+		case EHarvestStage::MaterialExpressions: return TEXT("材质表达式");
+		case EHarvestStage::MaterialFunctions: return TEXT("材质函数引脚");
+		case EHarvestStage::AnimBlueprints: return TEXT("动画蓝图状态");
+		case EHarvestStage::Skeletons: return TEXT("骨骼");
+		case EHarvestStage::Functions: return TEXT("函数");
+		case EHarvestStage::Enums: return TEXT("枚举");
+		case EHarvestStage::Properties: return TEXT("属性");
+		case EHarvestStage::Classes: return TEXT("类名");
+		case EHarvestStage::Descriptions: return TEXT("说明文字");
+		case EHarvestStage::Finalize: return TEXT("写出结果");
+		default: return TEXT("");
+		}
+	}
+
+	void HarvestEnterStage(EHarvestStage NewStage)
+	{
+		GHarvest.Stage = NewStage;
+		GHarvest.StageIndex = 0;
+		GHarvest.StageTotal = 0;
+
+		switch (NewStage)
+		{
+		case EHarvestStage::MaterialExpressions:
+			for (TObjectIterator<UClass> It; It; ++It)
+			{
+				UClass* Class = *It;
+				if (!Class->IsChildOf(UMaterialExpression::StaticClass())
+					|| Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+				{
+					continue;
+				}
+				GHarvest.ExprClasses.Add(Class);
+			}
+			GHarvest.StageTotal = GHarvest.ExprClasses.Num();
+			break;
+
+		case EHarvestStage::MaterialFunctions:
+		{
+			GHarvest.AssetList.Reset();
 			FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
-			TArray<FAssetData> FunctionAssets;
-			AssetRegistry.GetAssetsByClass(MakeAssetClassQuery(UMaterialFunction::StaticClass()), FunctionAssets, true);
-			for (const FAssetData& Asset : FunctionAssets)
+			AssetRegistry.GetAssetsByClass(MakeAssetClassQuery(UMaterialFunction::StaticClass()), GHarvest.AssetList, true);
+			GHarvest.StageTotal = GHarvest.AssetList.Num();
+			break;
+		}
+
+		case EHarvestStage::AnimBlueprints:
+		{
+			GHarvest.AssetList.Reset();
+			FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+			AssetRegistry.GetAssetsByClass(MakeAssetClassQuery(UAnimBlueprint::StaticClass()), GHarvest.AssetList, true);
+			GHarvest.StageTotal = GHarvest.AssetList.Num();
+			break;
+		}
+
+		case EHarvestStage::Skeletons:
+		{
+			GHarvest.AssetList.Reset();
+			FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+			AssetRegistry.GetAssetsByClass(MakeAssetClassQuery(USkeleton::StaticClass()), GHarvest.AssetList, true);
+			GHarvest.StageTotal = GHarvest.AssetList.Num();
+			break;
+		}
+
+		case EHarvestStage::Functions:
+			for (TObjectIterator<UFunction> It; It; ++It)
 			{
+				GHarvest.Functions.Add(*It);
+			}
+			GHarvest.StageTotal = GHarvest.Functions.Num();
+			break;
+
+		case EHarvestStage::Enums:
+			for (TObjectIterator<UEnum> It; It; ++It)
+			{
+				GHarvest.Enums.Add(*It);
+			}
+			GHarvest.StageTotal = GHarvest.Enums.Num();
+			break;
+
+		case EHarvestStage::Properties:
+		case EHarvestStage::Classes:
+			GHarvest.Classes.Reset();
+			for (TObjectIterator<UClass> It; It; ++It)
+			{
+				GHarvest.Classes.Add(*It);
+			}
+			GHarvest.StageTotal = GHarvest.Classes.Num();
+			break;
+
+		case EHarvestStage::Descriptions:
+		{
+			GHarvest.DescStartTime = FPlatformTime::Seconds();
+			GHarvest.DescRoots.Reset();
+			GHarvest.DescRootIndex = 0;
+
+			auto AddRoot = [](const FString& Root, const FString& Category, double Deadline, bool bPluginRoot)
+			{
+				if (Root.IsEmpty() || !IFileManager::Get().DirectoryExists(*Root))
+				{
+					return;
+				}
+				FHarvestDescRoot NewRoot;
+				NewRoot.Root = Root;
+				NewRoot.Category = Category;
+				NewRoot.Deadline = Deadline;
+				NewRoot.bPluginRoot = bPluginRoot;
+				GHarvest.DescRoots.Add(MoveTemp(NewRoot));
+			};
+
+			AddRoot(FPaths::Combine(FPaths::EnginePluginsDir(), TEXT("FX/Niagara/Content")),
+				TEXT("NiagaraDescription"), GHarvest.DescStartTime + 8.0, false);
+			AddRoot(FPaths::Combine(FPaths::EngineContentDir(), TEXT("Functions")),
+				TEXT("MaterialDescription"), GHarvest.DescStartTime + 12.0, false);
+			AddRoot(FPaths::EngineContentDir(), TEXT("EngineDescription"), GHarvest.DescStartTime + 16.0, false);
+			AddRoot(FPaths::ProjectContentDir(), TEXT("ProjectDescription"), GHarvest.DescStartTime + 24.0, false);
+			AddRoot(FPaths::ProjectPluginsDir(), TEXT("ProjectPluginDescription"), GHarvest.DescStartTime + 28.0, false);
+
+			// Enabled plugins can add their own editor UI and descriptions.
+			const double PluginDeadline = GHarvest.DescStartTime + 40.0;
+			IPluginManager& PluginManager = IPluginManager::Get();
+			for (const TSharedRef<IPlugin>& Plugin : PluginManager.GetEnabledPlugins())
+			{
+				const FString ContentDir = Plugin->GetContentDir();
+				if (ContentDir.IsEmpty() || Plugin->GetName() == TEXT("StarryUEZh"))
+				{
+					continue;
+				}
+				const FString Category = FString::Printf(TEXT("PluginDescription:%s"), *Plugin->GetName());
+				AddRoot(ContentDir, Category, PluginDeadline, true);
+			}
+			GHarvest.StageTotal = GHarvest.DescRoots.Num();
+			break;
+		}
+
+		default:
+			break;
+		}
+	}
+
+	void HarvestLeaveStage(EHarvestStage FinishedStage)
+	{
+		switch (FinishedStage)
+		{
+		case EHarvestStage::MaterialFunctions:
+			UE_LOG(LogStarryUEZh, Log, TEXT("材质函数引脚扫描：%d 个资产，%d 个输入/输出"), GHarvest.AssetList.Num(), GHarvest.FunctionInputCount);
+			break;
+		case EHarvestStage::AnimBlueprints:
+			UE_LOG(LogStarryUEZh, Log, TEXT("动画蓝图状态扫描：%d 个蓝图，%d 个状态/过渡"), GHarvest.AssetList.Num(), GHarvest.AnimStateCount);
+			break;
+		case EHarvestStage::Skeletons:
+			UE_LOG(LogStarryUEZh, Log, TEXT("骨骼扫描：%d 个骨架，%d 个骨骼"), GHarvest.AssetList.Num(), GHarvest.BoneCount);
+			break;
+		default:
+			break;
+		}
+	}
+
+	// Returns true when the current item stage is finished, false when the
+	// frame budget ran out and the stage needs another tick.
+	bool HarvestRunStage(double FrameDeadline)
+	{
+		switch (GHarvest.Stage)
+		{
+		case EHarvestStage::MaterialExpressions:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
+			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				UClass* Class = GHarvest.ExprClasses[GHarvest.StageIndex++].Get();
+				if (!Class)
+				{
+					continue;
+				}
+				if (UMaterialExpression* CDO = Cast<UMaterialExpression>(Class->GetDefaultObject()))
+				{
+					TArray<FString> Captions;
+					FString Description;
+					FString Keywords;
+					if (TryGetMaterialExpressionText(CDO, Captions, Description, Keywords))
+					{
+						for (const FString& Caption : Captions)
+						{
+							HarvestAdd(Caption, TEXT("MaterialExpression"));
+						}
+						HarvestAdd(Description, TEXT("MaterialExpression"));
+						HarvestAdd(Keywords, TEXT("MaterialKeywords"));
+					}
+					else
+					{
+						UE_LOG(LogStarryUEZh, Warning, TEXT("扫描词条：跳过读取崩溃的表达式 %s"), *Class->GetName());
+					}
+					++GHarvest.MaterialCount;
+				}
+			}
+			return true;
+
+		case EHarvestStage::MaterialFunctions:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
+			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				const FAssetData Asset = GHarvest.AssetList[GHarvest.StageIndex++];
 				UMaterialFunction* Function = Cast<UMaterialFunction>(Asset.GetAsset());
 				if (!Function)
 				{
@@ -846,40 +1191,36 @@ namespace
 				{
 					if (Input.ExpressionInput)
 					{
-						Add(Input.ExpressionInput->InputName.ToString(), TEXT("MaterialFunctionInput"));
-						Add(Input.ExpressionInput->Description, TEXT("MaterialFunctionInputTooltip"));
-						++FunctionInputCount;
+						HarvestAdd(Input.ExpressionInput->InputName.ToString(), TEXT("MaterialFunctionInput"));
+						HarvestAdd(Input.ExpressionInput->Description, TEXT("MaterialFunctionInputTooltip"));
+						++GHarvest.FunctionInputCount;
 					}
 				}
 				for (const FFunctionExpressionOutput& Output : Outputs)
 				{
 					if (Output.ExpressionOutput)
 					{
-						Add(Output.ExpressionOutput->OutputName.ToString(), TEXT("MaterialFunctionOutput"));
-						++FunctionInputCount;
+						HarvestAdd(Output.ExpressionOutput->OutputName.ToString(), TEXT("MaterialFunctionOutput"));
+						++GHarvest.FunctionInputCount;
 					}
 				}
 			}
-			UE_LOG(LogStarryUEZh, Log, TEXT("材质函数引脚扫描：%d 个资产，%d 个输入/输出"), FunctionAssets.Num(), FunctionInputCount);
-		}
+			return true;
 
-		// Animation blueprint state machine states and transitions are graph
-		// nodes inside the AnimBP asset, so a reflection pass never sees them.
-		// Load each blueprint and walk its state machine graphs.
-		int32 AnimStateCount = 0;
-		{
-			FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
-			TArray<FAssetData> AnimAssets;
-			AssetRegistry.GetAssetsByClass(MakeAssetClassQuery(UAnimBlueprint::StaticClass()), AnimAssets, true);
-			for (const FAssetData& Asset : AnimAssets)
+		case EHarvestStage::AnimBlueprints:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
 			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				const FAssetData Asset = GHarvest.AssetList[GHarvest.StageIndex++];
 				UAnimBlueprint* Blueprint = Cast<UAnimBlueprint>(Asset.GetAsset());
 				if (!Blueprint)
 				{
 					continue;
 				}
-				ForEachObjectWithPackage(Blueprint->GetPackage(), [&Add, &AnimStateCount](UObject* Object)
+				ForEachObjectWithPackage(Blueprint->GetPackage(), [](UObject* Object)
 				{
 					UAnimationStateMachineGraph* Graph = Cast<UAnimationStateMachineGraph>(Object);
 					if (!Graph)
@@ -890,27 +1231,23 @@ namespace
 					{
 						if (const UAnimStateNodeBase* StateNode = Cast<UAnimStateNodeBase>(Node))
 						{
-							Add(StateNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString(), TEXT("AnimState"));
-							++AnimStateCount;
+							HarvestAdd(StateNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString(), TEXT("AnimState"));
+							++GHarvest.AnimStateCount;
 						}
 					}
 					return true;
 				}, true, RF_NoFlags, EInternalObjectFlags::None);
 			}
-			UE_LOG(LogStarryUEZh, Log, TEXT("动画蓝图状态扫描：%d 个蓝图，%d 个状态/过渡"), AnimAssets.Num(), AnimStateCount);
-		}
+			return true;
 
-		// Skeleton bone names are identifiers, but the skeleton tree is a
-		// display surface. Collect them so users can opt into a display-only
-		// translation table; the underlying FName is never changed.
-		int32 BoneCount = 0;
-		{
-			FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-			IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
-			TArray<FAssetData> SkeletonAssets;
-			AssetRegistry.GetAssetsByClass(MakeAssetClassQuery(USkeleton::StaticClass()), SkeletonAssets, true);
-			for (const FAssetData& Asset : SkeletonAssets)
+		case EHarvestStage::Skeletons:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
 			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				const FAssetData Asset = GHarvest.AssetList[GHarvest.StageIndex++];
 				USkeleton* Skeleton = Cast<USkeleton>(Asset.GetAsset());
 				if (!Skeleton)
 				{
@@ -919,93 +1256,138 @@ namespace
 				const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
 				for (int32 BoneIndex = 0; BoneIndex < ReferenceSkeleton.GetNum(); ++BoneIndex)
 				{
-					Add(ReferenceSkeleton.GetBoneName(BoneIndex).ToString(), TEXT("BoneName"));
-					++BoneCount;
+					HarvestAdd(ReferenceSkeleton.GetBoneName(BoneIndex).ToString(), TEXT("BoneName"));
+					++GHarvest.BoneCount;
 				}
 			}
-			UE_LOG(LogStarryUEZh, Log, TEXT("骨骼扫描：%d 个骨架，%d 个骨骼"), SkeletonAssets.Num(), BoneCount);
-		}
+			return true;
 
-		int32 FunctionCount = 0;
-		for (TObjectIterator<UFunction> It; It; ++It)
-		{
-			UFunction* Function = *It;
-			const FString OwnerName = Function->GetOuter() ? Function->GetOuter()->GetName() : FString();
+		case EHarvestStage::Functions:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
+			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				UFunction* Function = GHarvest.Functions[GHarvest.StageIndex++].Get();
+				if (!Function)
+				{
+					continue;
+				}
+				const FString OwnerName = Function->GetOuter() ? Function->GetOuter()->GetName() : FString();
 #if ENGINE_MAJOR_VERSION > 5 || ENGINE_MINOR_VERSION >= 5
-			Add(ObjectTools::GetUserFacingFunctionName(Function, true).ToString(), TEXT("UFunction"));
+				HarvestAdd(ObjectTools::GetUserFacingFunctionName(Function, true).ToString(), TEXT("UFunction"));
 #else
-			Add(UK2Node_CallFunction::GetUserFacingFunctionName(Function).ToString(), TEXT("UFunction"));
+				HarvestAdd(UK2Node_CallFunction::GetUserFacingFunctionName(Function).ToString(), TEXT("UFunction"));
 #endif
-			Add(Function->GetDisplayNameText().ToString(), *FString::Printf(TEXT("UFunctionDisplayName:%s"), *OwnerName));
-			Add(Function->GetToolTipText().ToString(), *FString::Printf(TEXT("UFunctionTooltip:%s"), *OwnerName));
-			++FunctionCount;
-		}
-
-		int32 EnumCount = 0;
-		for (TObjectIterator<UEnum> It; It; ++It)
-		{
-			UEnum* Enum = *It;
-			for (int32 Index = 0; Index < Enum->NumEnums(); ++Index)
-			{
-				Add(Enum->GetDisplayNameTextByIndex(Index).ToString(),
-					*FString::Printf(TEXT("UEnum:%s"), *Enum->GetName()));
+				HarvestAdd(Function->GetDisplayNameText().ToString(), *FString::Printf(TEXT("UFunctionDisplayName:%s"), *OwnerName));
+				HarvestAdd(Function->GetToolTipText().ToString(), *FString::Printf(TEXT("UFunctionTooltip:%s"), *OwnerName));
+				++GHarvest.FunctionCount;
 			}
-			++EnumCount;
-		}
+			return true;
 
-		int32 PropertyCount = 0;
-		for (TObjectIterator<UClass> It; It; ++It)
-		{
-			for (TFieldIterator<FProperty> PropIt(*It); PropIt; ++PropIt)
+		case EHarvestStage::Enums:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
 			{
-				Add(PropIt->GetDisplayNameText().ToString(),
-					*FString::Printf(TEXT("Property:%s"), *It->GetName()));
-				Add(PropIt->GetToolTipText().ToString(),
-					*FString::Printf(TEXT("PropertyTooltip:%s"), *It->GetName()));
-				++PropertyCount;
-			}
-		}
-
-		// Component / actor class names shown by the Blueprint "Add Component"
-		// menu come from UClass display names, which the other passes miss.
-		int32 ClassCount = 0;
-		for (TObjectIterator<UClass> It; It; ++It)
-		{
-			UClass* Class = *It;
-			if (Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
-			{
-				continue;
-			}
-			Add(Class->GetDisplayNameText().ToString(),
-				*FString::Printf(TEXT("UClass:%s"), *Class->GetName()));
-			++ClassCount;
-		}
-
-		// Long descriptions and tooltips live inside asset packages, not in the
-		// reflection display names. Pull every sentence-like string out of the
-		// Niagara and material function content so the AI pass can translate them.
-		auto HarvestAssetDescriptions = [&Harvested](const FString& Root, const TCHAR* Category, double Deadline)
-		{
-			if (!IFileManager::Get().DirectoryExists(*Root))
-			{
-				return;
-			}
-			TArray<FString> Files;
-			IFileManager::Get().FindFilesRecursive(Files, *Root, TEXT("*.uasset"), true, false);
-			int32 Scanned = 0;
-			const int32 MaxFiles = 3000;
-			for (const FString& File : Files)
-			{
-				if (++Scanned > MaxFiles)
+				if (FPlatformTime::Seconds() >= FrameDeadline)
 				{
-					UE_LOG(LogStarryUEZh, Warning, TEXT("描述扫描达到上限（%d 个文件），其余跳过：%s"), MaxFiles, *Root);
-					break;
+					return false;
 				}
-				if (FPlatformTime::Seconds() > Deadline)
+				UEnum* Enum = GHarvest.Enums[GHarvest.StageIndex++].Get();
+				if (!Enum)
 				{
-					UE_LOG(LogStarryUEZh, Log, TEXT("描述扫描超时，跳过剩余文件：%s"), *Root);
-					break;
+					continue;
 				}
+				const FString EnumName = Enum->GetName();
+				for (int32 Index = 0; Index < Enum->NumEnums(); ++Index)
+				{
+					HarvestAdd(Enum->GetDisplayNameTextByIndex(Index).ToString(),
+						*FString::Printf(TEXT("UEnum:%s"), *EnumName));
+				}
+				++GHarvest.EnumCount;
+			}
+			return true;
+
+		case EHarvestStage::Properties:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
+			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				UClass* Class = GHarvest.Classes[GHarvest.StageIndex++].Get();
+				if (!Class)
+				{
+					continue;
+				}
+				const FString ClassName = Class->GetName();
+				for (TFieldIterator<FProperty> PropIt(Class); PropIt; ++PropIt)
+				{
+					HarvestAdd(PropIt->GetDisplayNameText().ToString(),
+						*FString::Printf(TEXT("Property:%s"), *ClassName));
+					HarvestAdd(PropIt->GetToolTipText().ToString(),
+						*FString::Printf(TEXT("PropertyTooltip:%s"), *ClassName));
+					++GHarvest.PropertyCount;
+				}
+			}
+			return true;
+
+		case EHarvestStage::Classes:
+			while (GHarvest.StageIndex < GHarvest.StageTotal)
+			{
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				UClass* Class = GHarvest.Classes[GHarvest.StageIndex++].Get();
+				if (!Class || Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+				{
+					continue;
+				}
+				HarvestAdd(Class->GetDisplayNameText().ToString(),
+					*FString::Printf(TEXT("UClass:%s"), *Class->GetName()));
+				++GHarvest.ClassCount;
+			}
+			return true;
+
+		default:
+			return true;
+		}
+	}
+
+	// Returns true when this root is finished, false when the budget ran out.
+	bool HarvestRunDescriptionRoot(FHarvestDescRoot& Root, double FrameDeadline)
+	{
+		while (true)
+		{
+			if (Root.bDone)
+			{
+				return true;
+			}
+			if (!Root.bFileOpen)
+			{
+				if (Root.FileIndex >= Root.Files.Num())
+				{
+					Root.bDone = true;
+					return true;
+				}
+				if (FPlatformTime::Seconds() >= FrameDeadline)
+				{
+					return false;
+				}
+				if (++Root.ScannedFiles > HarvestMaxFilesPerRoot)
+				{
+					UE_LOG(LogStarryUEZh, Warning, TEXT("描述扫描达到上限（%d 个文件），其余跳过：%s"), HarvestMaxFilesPerRoot, *Root.Root);
+					Root.bDone = true;
+					return true;
+				}
+				if (FPlatformTime::Seconds() > Root.Deadline)
+				{
+					UE_LOG(LogStarryUEZh, Log, TEXT("描述扫描超时，跳过剩余文件：%s"), *Root.Root);
+					Root.bDone = true;
+					return true;
+				}
+				const FString File = Root.Files[Root.FileIndex++];
 				if (File.Contains(TEXT("/Intermediate/")) || File.Contains(TEXT("/Saved/")))
 				{
 					continue;
@@ -1014,124 +1396,103 @@ namespace
 				{
 					continue;
 				}
-
-				TArray<uint8> Data;
-				if (!FFileHelper::LoadFileToArray(Data, *File))
+				Root.Data.Reset();
+				if (!FFileHelper::LoadFileToArray(Root.Data, *File))
 				{
 					continue;
 				}
+				Root.FileCategory = FString::Printf(TEXT("%s:%s"), *Root.Category, *FPaths::GetBaseFilename(File));
+				Root.DataOffset = 0;
+				Root.Current.Reset();
+				Root.Current.Reserve(256);
+				Root.bFileOpen = true;
+			}
 
-				FString Current;
-				Current.Reserve(256);
-				const FString FileCategory = FString::Printf(TEXT("%s:%s"), Category, *FPaths::GetBaseFilename(File));
-				auto Consider = [&Harvested, &FileCategory](const FString& Text)
+			// Read at most one chunk per slice so even an 8 MB asset cannot
+			// hold the frame for long.
+			const int32 Total = Root.Data.Num();
+			const int32 End = FMath::Min(Total, Root.DataOffset + HarvestDescriptionChunkBytes);
+			for (; Root.DataOffset < End; ++Root.DataOffset)
+			{
+				const uint8 Byte = Root.Data[Root.DataOffset];
+				if (Byte >= 32 && Byte < 127)
 				{
-					if (Text.Len() < 15 || Text.Len() > 400 || !LooksHarvestable(Text))
-					{
-						return;
-					}
-					int32 Spaces = 0;
-					int32 Letters = 0;
-					for (const TCHAR C : Text)
-					{
-						Spaces += C == TEXT(' ') ? 1 : 0;
-						Letters += FChar::IsAlpha(C) ? 1 : 0;
-					}
-					if (Spaces < 3 || Letters * 100 < Text.Len() * 80)
-					{
-						return;
-					}
-					if (!FChar::IsUpper(Text[0]) || Text.Contains(TEXT("Default value for")))
-					{
-						return;
-					}
-					Harvested.FindOrAdd(Text) = FileCategory;
-				};
-
-				// Niagara module assets store parameter names as fully qualified
-				// strings ("Module.Noise Strength"). The UI shows the leaf name,
-				// so collect every spaced leaf that looks like a display name.
-				auto ConsiderParameter = [&Harvested](const FString& Text)
-				{
-					static const TCHAR* Prefixes[] = {
-						TEXT("Local.Module."), TEXT("Output.Module."), TEXT("Module."),
-						TEXT("Particles."), TEXT("Emitter."), TEXT("System."),
-						TEXT("Transient."), TEXT("Engine.")
-					};
-					for (const TCHAR* Prefix : Prefixes)
-					{
-						if (!Text.StartsWith(Prefix, ESearchCase::CaseSensitive))
-						{
-							continue;
-						}
-						const FString Leaf = Text.Mid(FCString::Strlen(Prefix));
-						if (Leaf.Len() < 3 || Leaf.Len() > 80
-							|| !Leaf.Contains(TEXT(" "))
-							|| !FChar::IsUpper(Leaf[0])
-							|| !LooksHarvestable(Leaf))
-						{
-							return;
-						}
-						Harvested.FindOrAdd(Leaf) = TEXT("NiagaraParameter");
-						return;
-					}
-				};
-
-				for (const uint8 Byte : Data)
-				{
-					if (Byte >= 32 && Byte < 127)
-					{
-						Current.AppendChar(static_cast<TCHAR>(Byte));
-					}
-					else if (!Current.IsEmpty())
-					{
-						Consider(Current);
-						ConsiderParameter(Current);
-						Current.Reset();
-					}
+					Root.Current.AppendChar(static_cast<TCHAR>(Byte));
 				}
-				if (!Current.IsEmpty())
+				else if (!Root.Current.IsEmpty())
 				{
-					Consider(Current);
-					ConsiderParameter(Current);
+					HarvestConsiderDescription(Root.Current, Root.FileCategory);
+					HarvestConsiderParameter(Root.Current);
+					Root.Current.Reset();
 				}
 			}
-		};
-
-		const double StartTime = FPlatformTime::Seconds();
-		HarvestAssetDescriptions(
-			FPaths::Combine(FPaths::EnginePluginsDir(), TEXT("FX/Niagara/Content")),
-			TEXT("NiagaraDescription"), StartTime + 8.0);
-		HarvestAssetDescriptions(
-			FPaths::Combine(FPaths::EngineContentDir(), TEXT("Functions")),
-			TEXT("MaterialDescription"), StartTime + 12.0);
-		HarvestAssetDescriptions(FPaths::EngineContentDir(), TEXT("EngineDescription"), StartTime + 16.0);
-		HarvestAssetDescriptions(FPaths::ProjectContentDir(), TEXT("ProjectDescription"), StartTime + 24.0);
-		HarvestAssetDescriptions(FPaths::ProjectPluginsDir(), TEXT("ProjectPluginDescription"), StartTime + 28.0);
-
-		// Enabled plugins can add their own editor UI and descriptions.
-		const double PluginDeadline = StartTime + 40.0;
-		IPluginManager& PluginManager = IPluginManager::Get();
-		for (const TSharedRef<IPlugin>& Plugin : PluginManager.GetEnabledPlugins())
-		{
-			if (FPlatformTime::Seconds() > PluginDeadline)
+			if (Root.DataOffset >= Total)
 			{
-				UE_LOG(LogStarryUEZh, Log, TEXT("插件描述扫描超时，跳过其余插件"));
-				break;
+				if (!Root.Current.IsEmpty())
+				{
+					HarvestConsiderDescription(Root.Current, Root.FileCategory);
+					HarvestConsiderParameter(Root.Current);
+					Root.Current.Reset();
+				}
+				Root.Data.Reset();
+				Root.bFileOpen = false;
 			}
-			const FString ContentDir = Plugin->GetContentDir();
-			if (ContentDir.IsEmpty() || Plugin->GetName() == TEXT("StarryUEZh")
-				|| !IFileManager::Get().DirectoryExists(*ContentDir))
+			else if (FPlatformTime::Seconds() >= FrameDeadline)
 			{
-				continue;
+				return false;
 			}
-			const FString Category = FString::Printf(TEXT("PluginDescription:%s"), *Plugin->GetName());
-			HarvestAssetDescriptions(ContentDir, *Category, PluginDeadline);
 		}
+	}
 
+	bool HarvestRunDescriptions(double FrameDeadline)
+	{
+		while (GHarvest.DescRootIndex < GHarvest.DescRoots.Num())
+		{
+			if (FPlatformTime::Seconds() >= FrameDeadline)
+			{
+				GHarvest.StageIndex = GHarvest.DescRootIndex;
+				return false;
+			}
+			FHarvestDescRoot& Root = GHarvest.DescRoots[GHarvest.DescRootIndex];
+			if (!Root.bInit)
+			{
+				Root.bInit = true;
+				if (Root.bPluginRoot && FPlatformTime::Seconds() > Root.Deadline)
+				{
+					UE_LOG(LogStarryUEZh, Log, TEXT("插件描述扫描超时，跳过其余插件"));
+					for (int32 Index = GHarvest.DescRootIndex; Index < GHarvest.DescRoots.Num(); ++Index)
+					{
+						if (GHarvest.DescRoots[Index].bPluginRoot)
+						{
+							GHarvest.DescRoots[Index].bInit = true;
+							GHarvest.DescRoots[Index].bDone = true;
+						}
+					}
+				}
+				else if (IFileManager::Get().DirectoryExists(*Root.Root))
+				{
+					IFileManager::Get().FindFilesRecursive(Root.Files, *Root.Root, TEXT("*.uasset"), true, false);
+				}
+			}
+			if (!Root.bDone)
+			{
+				if (!HarvestRunDescriptionRoot(Root, FrameDeadline))
+				{
+					GHarvest.StageIndex = GHarvest.DescRootIndex;
+					return false;
+				}
+			}
+			++GHarvest.DescRootIndex;
+			GHarvest.StageIndex = GHarvest.DescRootIndex;
+		}
+		return true;
+	}
+
+	void HarvestFinalize()
+	{
 		TArray<TPair<FString, FString>> Sorted;
-		Sorted.Reserve(Harvested.Num());
-		for (const TPair<FString, FString>& Pair : Harvested)
+		Sorted.Reserve(GHarvest.Harvested.Num());
+		for (const TPair<FString, FString>& Pair : GHarvest.Harvested)
 		{
 			Sorted.Emplace(Pair.Key, Pair.Value);
 		}
@@ -1145,13 +1506,87 @@ namespace
 		const FString Path = FPaths::Combine(Directory, TEXT("harvest.tsv"));
 
 		FString Output = TEXT("# category\tsource\n");
+		Output.Reserve(Sorted.Num() * 48);
 		for (const TPair<FString, FString>& Pair : Sorted)
 		{
 			Output += FString::Printf(TEXT("%s\t%s\n"), *Pair.Value, *Pair.Key);
 		}
 		FFileHelper::SaveStringToFile(Output, *Path);
+		GHarvest.LastUniqueCount = Sorted.Num();
 		UE_LOG(LogStarryUEZh, Log, TEXT("静态采词：材质 %d，函数 %d，枚举 %d，属性 %d，唯一 %d 条 -> %s"),
-			MaterialCount, FunctionCount, EnumCount, PropertyCount, Sorted.Num(), *Path);
+			GHarvest.MaterialCount, GHarvest.FunctionCount, GHarvest.EnumCount, GHarvest.PropertyCount, Sorted.Num(), *Path);
+	}
+
+	// Runs the job for at most the given wall-clock budget. Returns true while
+	// the job is still running, false once it finished or was cancelled.
+	bool HarvestAdvance(double FrameBudget)
+	{
+		if (!GHarvest.bRunning)
+		{
+			return false;
+		}
+		const double Deadline = FPlatformTime::Seconds() + FMath::Max(0.0001, FrameBudget);
+		while (GHarvest.bRunning)
+		{
+			if (GHarvest.bCancelRequested)
+			{
+				HarvestFinishJob(true);
+				return false;
+			}
+			if (GHarvest.Stage == EHarvestStage::None)
+			{
+				HarvestEnterStage(EHarvestStage::MaterialExpressions);
+				continue;
+			}
+
+			bool bStageDone = false;
+			if (GHarvest.Stage == EHarvestStage::Finalize)
+			{
+				HarvestFinalize();
+				bStageDone = true;
+			}
+			else if (GHarvest.Stage == EHarvestStage::Descriptions)
+			{
+				bStageDone = HarvestRunDescriptions(Deadline);
+			}
+			else if (GHarvest.Stage == EHarvestStage::Done)
+			{
+				HarvestFinishJob(false);
+				return false;
+			}
+			else
+			{
+				bStageDone = HarvestRunStage(Deadline);
+			}
+
+			if (!bStageDone)
+			{
+				return true;
+			}
+
+			HarvestLeaveStage(GHarvest.Stage);
+			if (GHarvest.Stage == EHarvestStage::Finalize)
+			{
+				HarvestFinishJob(false);
+				return false;
+			}
+			HarvestEnterStage(static_cast<EHarvestStage>(static_cast<int32>(GHarvest.Stage) + 1));
+			if (FPlatformTime::Seconds() >= Deadline)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool HarvestTick(float DeltaTime)
+	{
+		if (!HarvestAdvance(HarvestSliceSeconds))
+		{
+			GHarvestTicker.Reset();
+			return false;
+		}
+		return true;
 	}
 }
 
@@ -1183,6 +1618,15 @@ namespace StarryHooks
 
 	void Uninstall()
 	{
+		if (GHarvestTicker.IsValid())
+		{
+			FTSTicker::GetCoreTicker().RemoveTicker(GHarvestTicker);
+			GHarvestTicker.Reset();
+		}
+		if (GHarvest.bRunning)
+		{
+			HarvestFinishJob(true);
+		}
 		if (InstalledHooks.Num() > 0)
 		{
 			DetourTransactionBegin();
@@ -1256,6 +1700,95 @@ namespace StarryHooks
 
 	void HarvestStatic()
 	{
-		HarvestStaticImpl();
+		// Blocking variant for command-line automation: drive the same state
+		// machine to completion on the calling (game) thread.
+		if (GHarvest.bRunning)
+		{
+			return;
+		}
+		HarvestClearWork();
+		GHarvest.bFinished = false;
+		GHarvest.bLastCancelled = false;
+		GHarvest.bCancelRequested = false;
+		GHarvest.LastUniqueCount = 0;
+		GHarvest.bRunning = true;
+		HarvestEnterStage(EHarvestStage::MaterialExpressions);
+		while (HarvestAdvance(0.05))
+		{
+		}
+	}
+
+	bool StartHarvest()
+	{
+		if (GHarvest.bRunning)
+		{
+			return false;
+		}
+		HarvestClearWork();
+		GHarvest.bFinished = false;
+		GHarvest.bLastCancelled = false;
+		GHarvest.bCancelRequested = false;
+		GHarvest.LastUniqueCount = 0;
+		GHarvest.bRunning = true;
+		HarvestEnterStage(EHarvestStage::MaterialExpressions);
+		if (!GHarvestTicker.IsValid())
+		{
+			GHarvestTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&HarvestTick), 0.0f);
+		}
+		UE_LOG(LogStarryUEZh, Log, TEXT("扫描词条：开始（分帧执行，可取消）"));
+		return true;
+	}
+
+	void CancelHarvest()
+	{
+		if (GHarvest.bRunning)
+		{
+			GHarvest.bCancelRequested = true;
+		}
+	}
+
+	bool IsHarvesting()
+	{
+		return GHarvest.bRunning;
+	}
+
+	bool WasLastHarvestCancelled()
+	{
+		return GHarvest.bFinished && GHarvest.bLastCancelled;
+	}
+
+	int32 GetLastHarvestCount()
+	{
+		return GHarvest.LastUniqueCount;
+	}
+
+	float GetHarvestProgress()
+	{
+		if (GHarvest.bRunning)
+		{
+			// Working stages are MaterialExpressions (1) .. Finalize (10).
+			const int32 StageNo = FMath::Clamp(static_cast<int32>(GHarvest.Stage) - 1, 0, 9);
+			float Fraction = 0.0f;
+			if (GHarvest.StageTotal > 0)
+			{
+				Fraction = FMath::Clamp(static_cast<float>(GHarvest.StageIndex) / static_cast<float>(GHarvest.StageTotal), 0.0f, 1.0f);
+			}
+			return FMath::Clamp((static_cast<float>(StageNo) + Fraction) / 10.0f, 0.0f, 0.99f);
+		}
+		return (GHarvest.bFinished && !GHarvest.bLastCancelled) ? 1.0f : 0.0f;
+	}
+
+	FString GetHarvestStatusText()
+	{
+		if (GHarvest.bRunning)
+		{
+			const TCHAR* Label = HarvestStageLabel(GHarvest.Stage);
+			if (GHarvest.StageTotal > 0)
+			{
+				return FString::Printf(TEXT("正在扫描词条：%s（%d / %d）"), Label, GHarvest.StageIndex, GHarvest.StageTotal);
+			}
+			return FString::Printf(TEXT("正在扫描词条：%s"), Label);
+		}
+		return FString();
 	}
 }

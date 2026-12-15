@@ -4,14 +4,14 @@
 
 <h1 align="center">UnrealEngine-Chinese</h1>
 
-<p align="center">虚幻引擎 5.0 到 5.8 编辑器汉化插件 · 星空汉化</p>
+<p align="center">虚幻引擎 5.0 到 5.9 编辑器汉化插件 · 星空汉化</p>
 
 <p align="center">
   蓝图 · 材质 · Niagara · 动画蓝图 · 细节面板 · 菜单
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Unreal%20Engine-5.0%20%7C%205.1%20%7C%205.2%20%7C%205.3%20%7C%205.4%20%7C%205.5%20%7C%205.6%20%7C%205.7%20%7C%205.8-313131?logo=unrealengine&logoColor=white" alt="Unreal Engine">
+  <img src="https://img.shields.io/badge/Unreal%20Engine-5.0%20%7C%205.1%20%7C%205.2%20%7C%205.3%20%7C%205.4%20%7C%205.5%20%7C%205.6%20%7C%205.7%20%7C%205.8%20%7C%205.9-313131?logo=unrealengine&logoColor=white" alt="Unreal Engine">
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/Code-MIT-green" alt="MIT">
   <img src="https://img.shields.io/badge/Dictionary-CC%20BY--SA%204.0-orange" alt="CC BY-SA 4.0">
@@ -34,23 +34,24 @@
 
 ## 下载
 
-**v0.4.4 安装包**（含预编译 DLL，开箱即用，支持 UE 5.0 – 5.8）：
+**v0.4.9 安装包**（含预编译 DLL，开箱即用，支持 UE 5.0 – 5.9）：
 
-到 [Releases v0.4.4](https://github.com/Ker0el/UnrealEngine-Chinese/releases/tag/v0.4.4) 按引擎版本下载：
+到 [Releases v0.4.9](https://github.com/Ker0el/UnrealEngine-Chinese/releases/tag/v0.4.9) 按引擎版本下载：
 
 | 引擎版本 | 安装包 |
 |---|---|
-| UE 5.0 | `StarryUEZh_v0.4.4_UE5.0.zip` |
-| UE 5.1 | `StarryUEZh_v0.4.4_UE5.1.zip` |
-| UE 5.2 | `StarryUEZh_v0.4.4_UE5.2.zip` |
-| UE 5.3 | `StarryUEZh_v0.4.4_UE5.3.zip` |
-| UE 5.4 | `StarryUEZh_v0.4.4_UE5.4.zip` |
-| UE 5.5 | `StarryUEZh_v0.4.4_UE5.5.zip` |
-| UE 5.6 | `StarryUEZh_v0.4.4_UE5.6.zip` |
-| UE 5.7 | `StarryUEZh_v0.4.4_UE5.7.zip` |
-| UE 5.8 | `StarryUEZh_v0.4.4_UE5.8.zip` |
+| UE 5.0 | `StarryUEZh_v0.4.9_UE5.0.zip` |
+| UE 5.1 | `StarryUEZh_v0.4.9_UE5.1.zip` |
+| UE 5.2 | `StarryUEZh_v0.4.9_UE5.2.zip` |
+| UE 5.3 | `StarryUEZh_v0.4.9_UE5.3.zip` |
+| UE 5.4 | `StarryUEZh_v0.4.9_UE5.4.zip` |
+| UE 5.5 | `StarryUEZh_v0.4.9_UE5.5.zip` |
+| UE 5.6 | `StarryUEZh_v0.4.9_UE5.6.zip` |
+| UE 5.7 | `StarryUEZh_v0.4.9_UE5.7.zip` |
+| UE 5.8 | `StarryUEZh_v0.4.9_UE5.8.zip` |
+| UE 5.9 | `StarryUEZh_v0.4.9_UE5.9.zip` |
 
-同一个 Release 里还有 `StarryUEZh_v0.4.4_UE5.x_Source.zip`，那是不带 DLL 的纯源码包，供 Fab 审核和自行编译的开发者使用。
+同一个 Release 里还有 `StarryUEZh_v0.4.9_UE5.x_Source.zip`，那是不带 DLL 的纯源码包，供 Fab 审核和自行编译的开发者使用。
 
 每个安装包是同一个插件，只有 `.uplugin` 里的 `EngineVersion` 和 `Binaries\Win64` 里的 DLL 不同，不能混用。安装包内含预编译模块和完整源码，不需要自己编译。
 
@@ -71,7 +72,7 @@
 2. 打开项目，在「编辑 > 插件」里启用 **星空汉化**，重启编辑器。
 3. 插件依赖引擎自带的 **Niagara** 插件，确保它是启用状态。
 
-如果提示「模块缺失或引擎版本不同」，说明下载的包和引擎版本不一致，或者用的是不含 DLL 的源码包。请换成 `v0.4.4` 里与引擎大版本对应的安装包；源码包必须放到项目 `Plugins` 目录并用 Visual Studio 自行编译。
+如果提示「模块缺失或引擎版本不同」，说明下载的包和引擎版本不一致，或者用的是不含 DLL 的源码包。请换成 `v0.4.9` 里与引擎大版本对应的安装包；源码包必须放到项目 `Plugins` 目录并用 Visual Studio 自行编译。
 
 ## 使用
 
@@ -121,7 +122,7 @@ UnrealBuildTool.exe StarryUEZhHostEditor Win64 Development ^
 
 产物在 `Plugins\StarryUEZh\Binaries\Win64\UnrealEditor-StarryUEZh.dll`。
 
-- UE 5.8 使用引擎自带的 Detours 模块。
+- UE 5.8 及以上使用引擎自带的 Detours 模块。
 - UE 5.3 到 5.7 使用 `Source\ThirdParty\Detours` 里的 Microsoft Detours v4.0.1。
 - 插件依赖 `AnimGraph`、`NiagaraEditor`、`MaterialEditor`、`BlueprintGraph` 等编辑器模块。
 
@@ -142,6 +143,6 @@ UnrealBuildTool.exe StarryUEZhHostEditor Win64 Development ^
 
 ## English
 
-StarryUEZh is a Chinese localization plugin for the Unreal Engine 5.0 to 5.8 editor. It translates Blueprint, Material, Niagara and Animation Blueprint node titles, pins, parameters, details panels, menus and tooltips at the Slate display layer. It supports Chinese/English switching and bilingual node search, adds an in-editor scanning and translation panel with optional DeepSeek support, and never modifies source code, asset names, asset paths or packaged games.
+StarryUEZh is a Chinese localization plugin for the Unreal Engine 5.0 to 5.9 editor. It translates Blueprint, Material, Niagara and Animation Blueprint node titles, pins, parameters, details panels, menus and tooltips at the Slate display layer. It supports Chinese/English switching and bilingual node search, adds an in-editor scanning and translation panel with optional DeepSeek support, and never modifies source code, asset names, asset paths or packaged games.
 
 Download the package matching your engine version from Releases. Code is MIT licensed; dictionary data is CC BY-SA 4.0.

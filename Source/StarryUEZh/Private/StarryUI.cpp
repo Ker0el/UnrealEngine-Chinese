@@ -275,7 +275,7 @@ void FStarryUI::OpenDictionaryFolder()
 
 FText FStarryUI::GetButtonLabel()
 {
-	return FText::FromString(FStarryDictionary::Get().IsEnabled() ? TEXT("切换中文（F1）") : TEXT("切换英文（F1）"));
+	return FText::FromString(FStarryDictionary::Get().IsEnabled() ? TEXT("切换英文（F1）") : TEXT("切换中文（F1）"));
 }
 
 FText FStarryUI::GetTooltip()
@@ -396,8 +396,8 @@ static FAutoConsoleCommand GStarryDumpGapsCommand(
 
 static FAutoConsoleCommand GStarryHarvestCommand(
 	TEXT("StarryZh.Harvest"),
-	TEXT("扫描材质表达式 / 函数 / 枚举 / 属性，写到 Saved/StarryUEZh/harvest.tsv"),
-	FConsoleCommandDelegate::CreateStatic(&StarryHooks::HarvestStatic));
+	TEXT("后台分帧扫描材质表达式 / 函数 / 枚举 / 属性，写到 Saved/StarryUEZh/harvest.tsv（不冻结编辑器）"),
+	FConsoleCommandDelegate::CreateStatic([]() { StarryHooks::StartHarvest(); }));
 
 static FAutoConsoleCommand GStarryDiagCommand(
 	TEXT("StarryZh.Diag"),

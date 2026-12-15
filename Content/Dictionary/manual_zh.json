@@ -4,6 +4,7 @@
     "description": "手工词条：优先级高于官方词库，覆盖官方未翻译的常用蓝图函数、材质节点和 Niagara 节点"
   },
   "entries": {
+    "SM_SkySphere": "天空球",
     "Event BeginPlay": "事件 BeginPlay",
     "Event Tick": "事件 Tick",
     "Event ActorBeginOverlap": "事件 Actor 开始重叠",

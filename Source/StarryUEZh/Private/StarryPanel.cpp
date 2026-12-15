@@ -350,9 +350,9 @@ void SStarryUEZhPanel::Construct(const FArguments& InArgs)
 				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
 				[
 					SNew(SButton)
-					.Text(LOCTEXT("HarvestButton", "扫描词条"))
+					.Text(this, &SStarryUEZhPanel::GetHarvestButtonText)
 .ContentPadding(FMargin(16.0f, 8.0f))
-					.ToolTipText(LOCTEXT("HarvestTooltip", "扫描节点、函数、枚举、属性和说明文字"))
+					.ToolTipText(LOCTEXT("HarvestTooltip", "扫描节点、函数、枚举、属性和说明文字；分帧执行，不冻结界面，可随时取消"))
 					.OnClicked(this, &SStarryUEZhPanel::OnHarvest)
 				]
 
@@ -396,6 +396,33 @@ void SStarryUEZhPanel::Construct(const FArguments& InArgs)
 .ContentPadding(FMargin(16.0f, 8.0f))
 					.ToolTipText(LOCTEXT("ReloadTooltip", "重新读取 Content/Dictionary 下的 JSON，不用重启编辑器"))
 					.OnClicked(this, &SStarryUEZhPanel::OnReloadDictionary)
+				]
+			]
+
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+			[
+				SNew(SVerticalBox)
+				.Visibility_Lambda([]()
+				{
+					return StarryHooks::IsHarvesting() ? EVisibility::Visible : EVisibility::Collapsed;
+				})
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text(this, &SStarryUEZhPanel::GetHarvestStatusText)
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+				[
+					SNew(SProgressBar)
+					.Percent_Lambda([]()
+					{
+						return StarryHooks::GetHarvestProgress();
+					})
 				]
 			]
 
@@ -540,14 +567,66 @@ FReply SStarryUEZhPanel::OnToggle()
 	return FReply::Handled();
 }
 
+FText SStarryUEZhPanel::GetHarvestButtonText() const
+{
+	return StarryHooks::IsHarvesting()
+		? LOCTEXT("HarvestCancelButton", "取消扫描")
+		: LOCTEXT("HarvestButton", "扫描词条");
+}
+
+FText SStarryUEZhPanel::GetHarvestStatusText() const
+{
+	return FText::FromString(StarryHooks::GetHarvestStatusText());
+}
+
+void SStarryUEZhPanel::OnHarvestFinished()
+{
+	LoadScanResults();
+	if (StarryHooks::WasLastHarvestCancelled())
+	{
+		ShowNotification(LOCTEXT("HarvestCancelled", "扫描词条已取消"));
+	}
+	else
+	{
+		ShowNotification(FText::FromString(FString::Printf(
+			TEXT("扫描完成：共 %d 条，已翻译 %d，未翻译 %d"),
+			AllScanRows.Num(), ScanTranslatedCount, AllScanRows.Num() - ScanTranslatedCount)));
+	}
+}
+
 FReply SStarryUEZhPanel::OnHarvest()
 {
-	ShowNotification(LOCTEXT("HarvestStart", "正在扫描词条，请稍候…"));
-	StarryHooks::HarvestStatic();
-	LoadScanResults();
-	ShowNotification(FText::FromString(FString::Printf(
-		TEXT("扫描完成：共 %d 条，已翻译 %d，未翻译 %d"),
-		AllScanRows.Num(), ScanTranslatedCount, AllScanRows.Num() - ScanTranslatedCount)));
+	if (StarryHooks::IsHarvesting())
+	{
+		StarryHooks::CancelHarvest();
+		ShowNotification(LOCTEXT("HarvestCancelling", "正在取消扫描…"));
+		return FReply::Handled();
+	}
+
+	if (!StarryHooks::StartHarvest())
+	{
+		return FReply::Handled();
+	}
+	ShowNotification(LOCTEXT("HarvestStart", "开始扫描词条，可随时点「取消扫描」"));
+
+	// Refresh the progress widgets while the ticker slices the scan, then
+	// reload the result list once the job stops (finished or cancelled).
+	TWeakPtr<SStarryUEZhPanel> LocalWeakThis = SharedThis(this);
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([LocalWeakThis](float)
+	{
+		TSharedPtr<SStarryUEZhPanel> This = LocalWeakThis.Pin();
+		if (!This.IsValid())
+		{
+			return false;
+		}
+		This->Invalidate(EInvalidateWidgetReason::Paint);
+		if (StarryHooks::IsHarvesting())
+		{
+			return true;
+		}
+		This->OnHarvestFinished();
+		return false;
+	}), 0.1f);
 	return FReply::Handled();
 }
 
@@ -1161,7 +1240,36 @@ void SStarryUEZhPanel::BeginAITranslation()
 {
 	if (AllScanRows.Num() == 0)
 	{
-		StarryHooks::HarvestStatic();
+		if (StarryHooks::IsHarvesting())
+		{
+			bAIRunning = false;
+			AIStatus = TEXT("正在扫描词条，请等扫描完成后再点「开始翻译」");
+			ShowNotification(LOCTEXT("AIWaitHarvest", "正在扫描词条，请等扫描完成后再点开始翻译"));
+			return;
+		}
+		if (StarryHooks::StartHarvest())
+		{
+			bAIRunning = false;
+			AIStatus = TEXT("正在后台扫描词条，扫描完成后请再点「开始翻译」");
+			ShowNotification(LOCTEXT("AIHarvestStarted", "正在后台扫描词条，扫描完成后请再点一次开始翻译"));
+			TWeakPtr<SStarryUEZhPanel> HarvestWeak = SharedThis(this);
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([HarvestWeak](float)
+			{
+				TSharedPtr<SStarryUEZhPanel> This = HarvestWeak.Pin();
+				if (!This.IsValid())
+				{
+					return false;
+				}
+				This->Invalidate(EInvalidateWidgetReason::Paint);
+				if (StarryHooks::IsHarvesting())
+				{
+					return true;
+				}
+				This->LoadScanResults();
+				return false;
+			}), 0.1f);
+			return;
+		}
 		LoadScanResults();
 	}
 

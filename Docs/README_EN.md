@@ -7,13 +7,13 @@ The plugin works at the Slate display layer. It does not modify engine source co
 ## Requirements
 
 - Windows 10 or Windows 11, 64-bit.
-- Unreal Engine 5.0 through 5.8, Editor build.
+- Unreal Engine 5.0 through 5.9, Editor build.
 - The Niagara plugin must be enabled. It is enabled by default in most projects.
 - A C++ toolchain is required only when Fab or the user rebuilds the plugin from source. Fab compiles the submitted source for each declared engine version.
 
 ## Supported engine versions
 
-The same source compiles for Unreal Engine 5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, and 5.8. Select the matching engine version when adding the product to your Fab library. Do not mix binary builds from different engine versions.
+The same source compiles for Unreal Engine 5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, and 5.9. Select the matching engine version when adding the product to your Fab library. Do not mix binary builds from different engine versions.
 
 Engine differences handled by the source:
 

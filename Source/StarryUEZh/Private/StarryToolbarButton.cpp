@@ -82,9 +82,9 @@ void SStarryToolbarButton::ShowMenu()
 
 	MenuBuilder.AddMenuEntry(
 		LOCTEXT("Harvest", "扫描词条"),
-		LOCTEXT("HarvestTip", "扫描材质、函数、枚举和属性，结果写到 Saved/StarryUEZh/harvest.tsv"),
+		LOCTEXT("HarvestTip", "后台分帧扫描材质、函数、枚举和属性，结果写到 Saved/StarryUEZh/harvest.tsv；进度和取消在汉化面板里"),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Icons.Refresh")),
-		FUIAction(FExecuteAction::CreateStatic(&StarryHooks::HarvestStatic)));
+		FUIAction(FExecuteAction::CreateStatic([]() { StarryHooks::StartHarvest(); })));
 
 	MenuBuilder.AddMenuSeparator();
 
