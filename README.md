@@ -4,7 +4,7 @@
 
 <h1 align="center">UnrealEngine-Chinese</h1>
 
-<p align="center">虚幻引擎 5.0 到 5.8 编辑器汉化插件 · 星空汉化</p>
+<p align="center">虚幻引擎 5.0 到 5.9 编辑器汉化插件 · 星空汉化</p>
 
 <p align="center">
   蓝图 · 材质 · Niagara · 动画蓝图 · 细节面板 · 菜单
@@ -34,7 +34,7 @@
 
 ## 下载
 
-**v0.4.4 安装包**（含预编译 DLL，开箱即用，支持 UE 5.0 – 5.8）：
+**v0.4.4 安装包**（含预编译 DLL，开箱即用，支持 UE 5.0 – 5.9）：
 
 到 [Releases v0.4.4](https://github.com/Ker0el/UnrealEngine-Chinese/releases/tag/v0.4.4) 按引擎版本下载。这个发布里只有开箱即用的安装包（含 DLL），不需要自己编译。
 
@@ -152,6 +152,6 @@ UnrealBuildTool.exe StarryUEZhHostEditor Win64 Development ^
 
 ## English
 
-StarryUEZh is a Chinese localization plugin for the Unreal Engine 5.0 to 5.8 editor. It translates Blueprint, Material, Niagara and Animation Blueprint node titles, pins, parameters, details panels, menus and tooltips at the Slate display layer. It supports Chinese/English switching and bilingual node search, adds an in-editor scanning and translation panel with optional DeepSeek support, and never modifies source code, asset names, asset paths or packaged games.
+StarryUEZh is a Chinese localization plugin for the Unreal Engine 5.0 to 5.9 editor. It translates Blueprint, Material, Niagara and Animation Blueprint node titles, pins, parameters, details panels, menus and tooltips at the Slate display layer. It supports Chinese/English switching and bilingual node search, adds an in-editor scanning and translation panel with optional DeepSeek support, and never modifies source code, asset names, asset paths or packaged games.
 
 Download the package matching your engine version from Releases. Code is MIT licensed; dictionary data is CC BY-SA 4.0.
