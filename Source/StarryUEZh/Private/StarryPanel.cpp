@@ -81,6 +81,10 @@ namespace
 
 	bool IsSafeAITranslation(const FString& Source, const FString& Translation)
 	{
+		if (Translation.TrimStartAndEnd().Equals(Source.TrimStartAndEnd(), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
 		auto CountChar = [](const FString& Text, TCHAR Character)
 		{
 			int32 Count = 0;
@@ -1013,8 +1017,26 @@ FReply SStarryUEZhPanel::OnSaveManualEntry()
 	{
 		FStarryUI::ReloadDictionary();
 		LoadScanResults();
-		ShowNotification(FText::FromString(FString::Printf(
-			TEXT("已保存并生效：%s → %s"), *Source, *Translation)));
+		FString Applied;
+		if (FStarryDictionary::Get().Translate(Source, Applied) && Applied == Translation)
+		{
+			ShowNotification(FText::FromString(FString::Printf(
+				TEXT("已保存并生效：%s → %s"), *Source, *Translation)));
+		}
+		else if (FStarryDictionary::Get().IsNoTranslate(Source))
+		{
+			ShowNotification(FText::FromString(FString::Printf(
+				TEXT("已写入词库，但「%s」在 notranslate.json 中保留英文，不会生效"), *Source)));
+		}
+		else if (FStarryDictionary::ContainsNonAscii(Source))
+		{
+			ShowNotification(LOCTEXT("EntrySourceChinese", "原文已是中文，无需翻译"));
+		}
+		else
+		{
+			ShowNotification(FText::FromString(FString::Printf(
+				TEXT("已写入词库，但「%s」未生效：请确认原文长度为 2-400 字符且与界面显示的文本完全一致"), *Source)));
+		}
 	}
 	else
 	{

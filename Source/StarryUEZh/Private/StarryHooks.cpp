@@ -161,6 +161,31 @@ namespace
 		{
 			return false;
 		}
+		FString Trimmed = Text;
+		Trimmed.TrimStartAndEndInline();
+		if (Trimmed.Len() >= 20 && Trimmed.StartsWith(TEXT("sk-"), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		if (Trimmed.Contains(TEXT("Bearer "), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		{
+			bool bHasSpace = false;
+			bool bHasDigit = false;
+			bool bHasLetter = false;
+			for (const TCHAR C : Trimmed)
+			{
+				bHasSpace |= FChar::IsWhitespace(C);
+				bHasDigit |= FChar::IsDigit(C);
+				bHasLetter |= FChar::IsAlpha(C);
+			}
+			if (!bHasSpace && bHasDigit && bHasLetter && Trimmed.Len() >= 20)
+			{
+				return false;
+			}
+		}
 		bool bHasAlpha = false;
 		for (const TCHAR C : Text)
 		{
@@ -695,6 +720,31 @@ namespace
 		if (Text.Contains(TEXT("/")) || Text.Contains(TEXT("\\")) || Text.Contains(TEXT("://")))
 		{
 			return false;
+		}
+		FString Trimmed = Text;
+		Trimmed.TrimStartAndEndInline();
+		if (Trimmed.Len() >= 20 && Trimmed.StartsWith(TEXT("sk-"), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		if (Trimmed.Contains(TEXT("Bearer "), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		{
+			bool bHasSpace = false;
+			bool bHasDigit = false;
+			bool bHasLetter = false;
+			for (const TCHAR C : Trimmed)
+			{
+				bHasSpace |= FChar::IsWhitespace(C);
+				bHasDigit |= FChar::IsDigit(C);
+				bHasLetter |= FChar::IsAlpha(C);
+			}
+			if (!bHasSpace && bHasDigit && bHasLetter && Trimmed.Len() >= 20)
+			{
+				return false;
+			}
 		}
 		bool bHasAlpha = false;
 		for (const TCHAR C : Text)
