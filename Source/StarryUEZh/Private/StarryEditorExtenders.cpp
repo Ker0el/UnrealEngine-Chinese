@@ -7,6 +7,7 @@
 #include "Runtime/Launch/Resources/Version.h"
 
 #include "BlueprintEditorModule.h"
+#include "Curves/CurveBase.h"
 #include "Editor.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -125,10 +126,21 @@ namespace StarryEditorExtenders
 				GAssetOpenedHandle = AssetEditorSubsystem->OnAssetOpenedInEditor().AddLambda(
 					[](UObject* Asset, IAssetEditorInstance* Instance)
 					{
+#if ENGINE_MAJOR_VERSION > 5 || ENGINE_MINOR_VERSION >= 6
+						// UE 5.6+ SCurveEditorPanel::BuildToolbar leaves its "Curves"
+						// toolbar section open (BeginSection without EndSection). Any
+						// section added after "Asset" trips the BeginSection assert in
+						// Slate's FToolBarBuilder, so curve editors keep the stock toolbar.
+						if (!Instance || !Asset || Asset->IsA<UCurveBase>())
+						{
+							return;
+						}
+#else
 						if (!Instance)
 						{
 							return;
 						}
+#endif
 						FAssetEditorToolkit* Toolkit = static_cast<FAssetEditorToolkit*>(Instance);
 						UToolMenus* Menus = UToolMenus::Get();
 						if (!Toolkit || !Menus)
